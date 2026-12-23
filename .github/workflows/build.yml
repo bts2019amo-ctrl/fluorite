@@ -1,0 +1,91 @@
+name: Build Free Fire IPA (macOS)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build IPA on macOS
+    runs-on: macos-15
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout (com Git LFS)
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Verificar ambiente
+        run: |
+          sw_vers
+          xcode-select -p
+          uname -m
+          git lfs version
+          ls -lh fluorite.zip
+
+      - name: Extrair o app (fluorite.zip -> Payload/FreeFire.app)
+        run: |
+          mkdir -p Payload/FreeFire.app
+          unzip -q -o fluorite.zip -d Payload/FreeFire.app
+          chmod +x Payload/FreeFire.app/FreeFire
+          echo "Arquivos extraídos: $(find Payload/FreeFire.app -type f | wc -l | tr -d ' ')"
+          du -sh Payload/FreeFire.app
+
+      - name: Inspecionar binários
+        run: |
+          set -x
+          file Payload/FreeFire.app/FreeFire
+          lipo -info Payload/FreeFire.app/FreeFire || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" Payload/FreeFire.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Payload/FreeFire.app/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" Payload/FreeFire.app/Info.plist
+
+      - name: Empacotar IPA sem assinatura
+        run: |
+          mkdir -p dist
+          zip -qry dist/FreeFire-unsigned.ipa Payload
+          ls -lh dist
+
+      - name: Assinar ad-hoc (codesign)
+        run: |
+          codesign --force --deep --sign - --timestamp=none Payload/FreeFire.app
+          codesign --verify --deep --verbose=2 Payload/FreeFire.app
+          codesign -dv --verbose=4 Payload/FreeFire.app 2>&1 | head -n 30
+
+      - name: Empacotar IPA assinado (ad-hoc)
+        run: |
+          zip -qry dist/FreeFire-adhoc.ipa Payload
+          ls -lh dist
+
+      - name: Gerar checksums e info do build
+        run: |
+          cd dist
+          shasum -a 256 *.ipa > SHA256SUMS.txt
+          {
+            echo "Build: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo "Runner: $(sw_vers -productName) $(sw_vers -productVersion) ($(uname -m))"
+            echo "Xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "Commit: ${GITHUB_SHA}"
+            echo "Bundle ID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' ../Payload/FreeFire.app/Info.plist)"
+            echo "Versão: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' ../Payload/FreeFire.app/Info.plist) ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' ../Payload/FreeFire.app/Info.plist))"
+            echo ""
+            cat SHA256SUMS.txt
+          } > build-info.txt
+          cat build-info.txt
+
+      - name: Enviar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: FreeFire-ipa
+          path: |
+            dist/FreeFire-adhoc.ipa
+            dist/FreeFire-unsigned.ipa
+            dist/SHA256SUMS.txt
+            dist/build-info.txt
+          compression-level: 0
+          retention-days: 90
